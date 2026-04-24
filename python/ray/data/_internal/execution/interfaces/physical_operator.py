@@ -1,5 +1,6 @@
 import abc
 import logging
+import os
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -37,6 +38,10 @@ if TYPE_CHECKING:
     from ray.data.block import BlockMetadataWithSchema
 
 logger = logging.getLogger(__name__)
+
+RAY_DATA_DEBUG_EAGER_BLOCK_VALIDATION = (
+    os.environ.get("RAY_DATA_DEBUG_EAGER_BLOCK_VALIDATION", "0") == "1"
+)
 
 # Timeout for getting metadata from Ray object references (in seconds)
 METADATA_GET_TIMEOUT_S = 1.0
@@ -147,6 +152,29 @@ class DataOpTask(OpTask):
     def get_waitable(self) -> ObjectRefGenerator:
         return self._streaming_gen
 
+    def _log_block_debug_event(
+        self,
+        event: str,
+        *,
+        block_ref: Optional[ray.ObjectRef[Block]] = None,
+        metadata_ref: Optional[ray.ObjectRef[BlockMetadata]] = None,
+        extra: str = "",
+    ) -> None:
+        parts = [
+            f"event={event}",
+            f"task_index={self._task_index}",
+            f"operator={self.__class__.__name__}",
+        ]
+        if block_ref is not None and not block_ref.is_nil():
+            parts.append(f"block_ref={block_ref.hex()}")
+            parts.append(f"block_task_id={block_ref.task_id().hex()}")
+        if metadata_ref is not None and not metadata_ref.is_nil():
+            parts.append(f"metadata_ref={metadata_ref.hex()}")
+            parts.append(f"metadata_task_id={metadata_ref.task_id().hex()}")
+        if extra:
+            parts.append(extra)
+        logger.warning("RAY_DATA_DEBUG %s", " ".join(parts))
+
     def on_data_ready(self, max_bytes_to_read: Optional[int]) -> int:
         """Callback when data is ready to be read from the streaming generator.
 
@@ -228,6 +256,33 @@ class DataOpTask(OpTask):
                 break
 
             meta = meta_with_schema.metadata
+            if meta is None:
+                self._log_block_debug_event(
+                    "metadata_none",
+                    block_ref=self._pending_block_ref,
+                    metadata_ref=self._pending_meta_ref,
+                )
+                raise AssertionError(
+                    "RAY_DATA_DEBUG metadata resolved to None before RefBundle creation"
+                )
+
+            if RAY_DATA_DEBUG_EAGER_BLOCK_VALIDATION:
+                block_value = ray.get(self._pending_block_ref)
+                if block_value is None:
+                    self._log_block_debug_event(
+                        "eager_block_none",
+                        block_ref=self._pending_block_ref,
+                        metadata_ref=self._pending_meta_ref,
+                        extra=(
+                            f"size_bytes={meta.size_bytes} "
+                            f"num_rows={meta.num_rows} "
+                            f"schema={meta_with_schema.schema}"
+                        ),
+                    )
+                    raise AssertionError(
+                        "RAY_DATA_DEBUG_EAGER_BLOCK_VALIDATION resolved block_ref to None"
+                    )
+
             self._output_ready_callback(
                 RefBundle(
                     [(self._pending_block_ref, meta)],

@@ -17,6 +17,10 @@ from ray.util import log_once
 SHUFFLE_BUFFER_COMPACTION_RATIO = 1.5
 
 
+def _raise_none_block_error(source: str) -> None:
+    raise AssertionError(f"RAY_DATA_NONE_BLOCK_DETECTED source={source}")
+
+
 class BatcherInterface:
     def add(self, block: Block):
         """Add a block to the block buffer.
@@ -80,6 +84,8 @@ class Batcher(BatcherInterface):
         Args:
             block: Block to add to the block buffer.
         """
+        if block is None:
+            _raise_none_block_error("Batcher.add")
         if BlockAccessor.for_block(block).num_rows() > 0:
             self._buffer.append(block)
             self._buffer_size += BlockAccessor.for_block(block).num_rows()
@@ -225,6 +231,8 @@ class ShufflingBatcher(BatcherInterface):
         Args:
             block: Block to add to the shuffle buffer.
         """
+        if block is None:
+            _raise_none_block_error("ShufflingBatcher.add")
         # Because Arrow tables are memory mapped, blocks in the builder reside in object
         # store memory and not local heap memory. So, if you specify a large buffer size
         # and there isn't enough object store memory on the node, you encounter

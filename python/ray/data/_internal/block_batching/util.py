@@ -21,6 +21,27 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 logger = logging.getLogger(__name__)
 
 
+def _describe_block_ref(block_ref: ObjectRef[Any]) -> str:
+    task_id = "unknown"
+    try:
+        task_id = block_ref.task_id().hex()
+    except Exception:
+        pass
+
+    return (
+        f"ref={block_ref.hex()} "
+        f"task_id={task_id} "
+        f"node_id={ray.get_runtime_context().get_node_id()}"
+    )
+
+
+def _raise_none_block_error(source: str, block_ref: Optional[ObjectRef[Any]] = None) -> None:
+    ref_details = _describe_block_ref(block_ref) if block_ref is not None else "ref=<none>"
+    message = f"RAY_DATA_NONE_BLOCK_DETECTED source={source} {ref_details}"
+    logger.error(message)
+    raise AssertionError(message)
+
+
 def _calculate_ref_hits(refs: List[ObjectRef[Any]]) -> Tuple[int, int, int]:
     """Given a list of object references, returns how many are already on the local
     node, how many require fetching from another node, and how many have unknown
@@ -64,6 +85,8 @@ def resolve_block_refs(
         # `ray.get()` call.
         with stats.iter_get_s.timer() if stats else nullcontext():
             block = ray.get(block_ref)
+        if block is None:
+            _raise_none_block_error("resolve_block_refs", block_ref)
         yield block
 
     if stats:
@@ -118,6 +141,8 @@ def blocks_to_batches(
     global_counter = 0
 
     for block in block_iter:
+        if block is None:
+            _raise_none_block_error("blocks_to_batches")
         batcher.add(block)
         while batcher.has_batch():
             with get_iter_next_batch_s_timer():
